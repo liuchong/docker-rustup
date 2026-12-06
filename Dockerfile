@@ -79,11 +79,13 @@ RUN set -eux; \
             musl_inc="/usr/include/x86_64-linux-musl"; \
             gnu_inc="/usr/include/x86_64-linux-gnu"; \
             openssl_target="linux-x86_64"; \
+            openssl_extra_flags=""; \
             ;; \
         arm64) \
             musl_inc="/usr/include/aarch64-linux-musl"; \
             gnu_inc="/usr/include/aarch64-linux-gnu"; \
             openssl_target="linux-aarch64"; \
+            openssl_extra_flags="-mno-outline-atomics"; \
             ;; \
         *) \
             echo "Unsupported architecture: ${arch}" >&2; \
@@ -106,12 +108,14 @@ RUN set -eux; \
         --openssldir=/usr/local/musl/ssl \
         --libdir=lib \
         no-shared \
+        no-module \
+        no-dso \
         no-async \
         no-tests \
         no-docs \
-        -Os; \
-    make -j"$(nproc)"; \
-    make install_sw; \
+        -Os ${openssl_extra_flags}; \
+    make -j"$(nproc)" build_libs; \
+    make install_dev; \
     cd /; \
     rm -rf /tmp/openssl-build
 
@@ -129,7 +133,8 @@ ENV OPENSSL_DIR=/usr/local/musl \
     PKG_CONFIG_ALLOW_CROSS=1 \
     PKG_CONFIG_PATH=/usr/local/musl/lib/pkgconfig \
     CC_x86_64_unknown_linux_musl=musl-gcc \
-    CC_aarch64_unknown_linux_musl=musl-gcc
+    CC_aarch64_unknown_linux_musl=musl-gcc \
+    CFLAGS_aarch64_unknown_linux_musl=-mno-outline-atomics
 
 RUN set -eux; \
     apt-get update; \
@@ -150,6 +155,8 @@ RUN set -eux; \
             musl_target="aarch64-unknown-linux-musl"; \
             musl_inc="/usr/include/aarch64-linux-musl"; \
             gnu_inc="/usr/include/aarch64-linux-gnu"; \
+            printf '#!/bin/sh\nexec /usr/bin/musl-gcc -mno-outline-atomics "$@"\n' > /usr/local/bin/musl-gcc; \
+            chmod +x /usr/local/bin/musl-gcc; \
             ;; \
         *) \
             echo "Unsupported architecture: ${arch}" >&2; \
