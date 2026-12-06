@@ -4,18 +4,294 @@ on:
   push:
     branches:
       - master
+  pull_request:
+    branches:
+      - master
   schedule:
-    - cron: '0 0 * * *'
+    # Rebuild weekly to keep rustup, toolchains, and Debian security updates fresh
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      rust_version:
+        description: 'Optional Rust stable version override (e.g. 1.100.1). Leave empty to auto-detect.'
+        required: false
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-
+  meta:
+    name: Resolve metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      rust_version: ${{ steps.rust.outputs.version }}
+      rust_minor: ${{ steps.rust.outputs.minor }}
+      ghcr_image: ${{ steps.registry.outputs.ghcr_image }}
+      dockerhub_image: ${{ steps.registry.outputs.dockerhub_image }}
+      dockerhub_enabled: ${{ steps.registry.outputs.dockerhub_enabled }}
+      should_push: ${{ steps.registry.outputs.should_push }}
     steps:
-      - uses: actions/checkout@v2
-
-      - name: Trigger build
+      - name: Resolve Rust stable version
+        id: rust
         run: |
-          git config user.email ${{github.actor}}@users.noreply.github.com
-          git config user.name ${{github.actor}}
-          ./build.sh
+          set -euo pipefail
+          ver="${{ inputs.rust_version }}"
+          if [ -z "${ver}" ]; then
+            ver="$(curl -fsSL https://static.rust-lang.org/dist/channel-rust-stable.toml \
+              | awk '/^\[pkg\.rust\]/{flag=1;next}/^\[/{flag=0}flag && /^version = /{print $3; exit}' \
+              | tr -d '"')"
+          fi
+          if ! [[ "${ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid Rust stable version: '${ver}'" >&2
+            exit 1
+          fi
+          minor="${ver%.*}"
+          echo "Resolved Rust stable version: ${ver} (minor: ${minor})"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "minor=${minor}" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve registry targets
+        id: registry
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "ghcr_image=ghcr.io/${owner}/rustup" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "should_push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_push=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            dh_user="$(echo "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+            echo "dockerhub_image=${dh_user}/rustup" >> "$GITHUB_OUTPUT"
+            echo "dockerhub_enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerhub_image=" >> "$GITHUB_OUTPUT"
+            echo "dockerhub_enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build (${{ matrix.variant.name }}, ${{ matrix.arch.name }})
+    needs: meta
+    runs-on: ${{ matrix.arch.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - name: stable
+            target: gnu
+            default: ''
+            extra: ''
+          - name: stable-musl
+            target: musl
+            default: ''
+            extra: ''
+          - name: beta
+            target: gnu
+            default: beta
+            extra: ''
+          - name: beta-musl
+            target: musl
+            default: beta
+            extra: ''
+          - name: nightly
+            target: gnu
+            default: nightly
+            extra: ''
+          - name: nightly-musl
+            target: musl
+            default: nightly
+            extra: ''
+          - name: all
+            target: gnu
+            default: stable
+            extra: 'beta nightly'
+          - name: all-musl
+            target: musl
+            default: stable
+            extra: 'beta nightly'
+        arch:
+          - name: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - name: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build image for verification
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.variant.target }}
+          platforms: ${{ matrix.arch.platform }}
+          load: true
+          tags: local/rustup:${{ matrix.variant.name }}
+          build-args: |
+            DEFAULT_TOOLCHAIN=${{ matrix.variant.default || needs.meta.outputs.rust_version }}
+            EXTRA_TOOLCHAINS=${{ matrix.variant.extra }}
+          cache-from: type=gha,scope=${{ matrix.variant.name }}-${{ matrix.arch.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant.name }}-${{ matrix.arch.name }}
+
+      - name: Smoke test image
+        run: ./tests/smoke.sh "local/rustup:${{ matrix.variant.name }}" "${{ matrix.variant.name }}"
+
+      - name: Log in to GHCR
+        if: needs.meta.outputs.should_push == 'true'
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image by digest to GHCR
+        id: push-ghcr
+        if: needs.meta.outputs.should_push == 'true'
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.variant.target }}
+          platforms: ${{ matrix.arch.platform }}
+          provenance: false
+          build-args: |
+            DEFAULT_TOOLCHAIN=${{ matrix.variant.default || needs.meta.outputs.rust_version }}
+            EXTRA_TOOLCHAINS=${{ matrix.variant.extra }}
+          cache-from: type=gha,scope=${{ matrix.variant.name }}-${{ matrix.arch.name }}
+          outputs: type=image,name=${{ needs.meta.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Log in to Docker Hub
+        if: needs.meta.outputs.should_push == 'true' && needs.meta.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push image by digest to Docker Hub
+        id: push-dockerhub
+        if: needs.meta.outputs.should_push == 'true' && needs.meta.outputs.dockerhub_enabled == 'true'
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          target: ${{ matrix.variant.target }}
+          platforms: ${{ matrix.arch.platform }}
+          provenance: false
+          build-args: |
+            DEFAULT_TOOLCHAIN=${{ matrix.variant.default || needs.meta.outputs.rust_version }}
+            EXTRA_TOOLCHAINS=${{ matrix.variant.extra }}
+          cache-from: type=gha,scope=${{ matrix.variant.name }}-${{ matrix.arch.name }}
+          outputs: type=image,name=${{ needs.meta.outputs.dockerhub_image }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Export image digests
+        if: needs.meta.outputs.should_push == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "digests/ghcr/${{ matrix.variant.name }}"
+          printf '%s\n' "${{ steps.push-ghcr.outputs.digest }}" > "digests/ghcr/${{ matrix.variant.name }}/${{ matrix.arch.name }}"
+          if [ "${{ needs.meta.outputs.dockerhub_enabled }}" = "true" ]; then
+            mkdir -p "digests/dockerhub/${{ matrix.variant.name }}"
+            printf '%s\n' "${{ steps.push-dockerhub.outputs.digest }}" > "digests/dockerhub/${{ matrix.variant.name }}/${{ matrix.arch.name }}"
+          fi
+
+      - name: Upload digest artifact
+        if: needs.meta.outputs.should_push == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: digests-${{ matrix.variant.name }}-${{ matrix.arch.name }}
+          path: digests
+          retention-days: 1
+
+  merge:
+    name: Publish multi-arch manifests
+    needs: [meta, build]
+    if: needs.meta.outputs.should_push == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Download digest artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: digests-*
+          path: digests
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: needs.meta.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create multi-arch manifests
+        env:
+          RUST_VERSION: ${{ needs.meta.outputs.rust_version }}
+          RUST_MINOR: ${{ needs.meta.outputs.rust_minor }}
+          GHCR_IMAGE: ${{ needs.meta.outputs.ghcr_image }}
+          DOCKERHUB_IMAGE: ${{ needs.meta.outputs.dockerhub_image }}
+          DOCKERHUB_ENABLED: ${{ needs.meta.outputs.dockerhub_enabled }}
+        run: |
+          set -euo pipefail
+
+          publish_variant() {
+            local registry_key="$1"
+            local image="$2"
+            local variant="$3"
+            shift 3
+
+            local amd64_digest arm64_digest
+            amd64_digest="$(cat "digests/${registry_key}/${variant}/amd64")"
+            arm64_digest="$(cat "digests/${registry_key}/${variant}/arm64")"
+
+            local tag_args=()
+            for tag in "$@"; do
+              tag_args+=(-t "${image}:${tag}")
+            done
+
+            echo "Publishing ${image} (${variant}): $*"
+            docker buildx imagetools create "${tag_args[@]}" \
+              "${image}@${amd64_digest}" \
+              "${image}@${arm64_digest}"
+          }
+
+          publish_registry() {
+            local registry_key="$1"
+            local image="$2"
+            publish_variant "${registry_key}" "${image}" stable stable "${RUST_VERSION}" "${RUST_MINOR}"
+            publish_variant "${registry_key}" "${image}" stable-musl stable-musl "${RUST_VERSION}-musl" "${RUST_MINOR}-musl"
+            publish_variant "${registry_key}" "${image}" beta beta
+            publish_variant "${registry_key}" "${image}" beta-musl beta-musl
+            publish_variant "${registry_key}" "${image}" nightly nightly
+            publish_variant "${registry_key}" "${image}" nightly-musl nightly-musl
+            publish_variant "${registry_key}" "${image}" all all
+            publish_variant "${registry_key}" "${image}" all-musl all-musl musl latest
+          }
+
+          publish_registry ghcr "${GHCR_IMAGE}"
+          docker buildx imagetools inspect "${GHCR_IMAGE}:latest"
+
+          if [ "${DOCKERHUB_ENABLED}" = "true" ]; then
+            publish_registry dockerhub "${DOCKERHUB_IMAGE}"
+            docker buildx imagetools inspect "${DOCKERHUB_IMAGE}:latest"
+          fi

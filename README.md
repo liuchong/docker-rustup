@@ -1,88 +1,80 @@
-# rustup
+# docker-rustup
 
-[![Build Status](https://github.com/liuchong/docker-rustup/actions/workflows/build.yml/badge.svg)](https://github.com/liuchong/docker-rustup/actions/workflows/build.yml)
-[![FOSSA Status](https://app.fossa.io/api/projects/git%2Bgithub.com%2Fliuchong%2Fdocker-rustup.svg?type=shield)](https://app.fossa.io/projects/git%2Bgithub.com%2Fliuchong%2Fdocker-rustup?ref=badge_shield)
+[![Build](https://github.com/liuchong/docker-rustup/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/liuchong/docker-rustup/actions/workflows/build.yml)
 
-Automated builded images on [store](https://store.docker.com/community/images/liuchong/rustup/) and [hub](https://hub.docker.com/r/liuchong/rustup/) for rust-lang with musl added, using rustup "the ultimate way to install RUST".
+Multi-architecture (`linux/amd64`, `linux/arm64`) Rust Docker images managed with `rustup`, based on Debian 13 (`trixie-slim`), with ready-to-use `musl` static linking and static OpenSSL 3.5 LTS support.
 
-***tag changed: all3 -> all***
+Images are built and smoke-tested natively on GitHub Actions and published to:
 
-***note:***
+- GitHub Container Registry: `ghcr.io/liuchong/rustup`
+- Docker Hub: `liuchong/rustup` (https://hub.docker.com/r/liuchong/rustup)
 
-0. *Image buildings are ***triggered*** by automated builds on cloud.docker.com when "build branch" is updated by build.sh*
-1. *Please check [liuchong/rustup tags](https://store.docker.com/community/images/liuchong/rustup/tags) on [store](https://store.docker.com/) instead of [Build Details](https://hub.docker.com/r/liuchong/rustup/builds/) on [hub](https://hub.docker.com/)*
-2. *The "build branch" and "tags" are meaningless but just docker images(which are with stable/versions tags) for building*
-3. *the "version tags" are available from 1.15.0*
-4. *the stable/beta/nightly tags does not have the package "musl-tools" and the target "x86_64-unknown-linux-musl" installed by default*
+## Tags
 
-# Usage
+| Tag(s) | Toolchains | Default target | OpenSSL |
+| :--- | :--- | :--- | :--- |
+| `latest`, `musl`, `all-musl` | `stable` (default), `beta`, `nightly` | `*-unknown-linux-musl` (static) | Static OpenSSL 3.5 LTS (`musl`) |
+| `all` | `stable` (default), `beta`, `nightly` | `*-unknown-linux-gnu` | Debian `libssl-dev` (OpenSSL 3.5) |
+| `stable-musl`, `<version>-musl`, `<major.minor>-musl` | Pinned stable release | `*-unknown-linux-musl` (static) | Static OpenSSL 3.5 LTS (`musl`) |
+| `stable`, `<version>`, `<major.minor>` | Pinned stable release | `*-unknown-linux-gnu` | Debian `libssl-dev` (OpenSSL 3.5) |
+| `beta-musl` | `beta` | `*-unknown-linux-musl` (static) | Static OpenSSL 3.5 LTS (`musl`) |
+| `beta` | `beta` | `*-unknown-linux-gnu` | Debian `libssl-dev` (OpenSSL 3.5) |
+| `nightly-musl` | `nightly` | `*-unknown-linux-musl` (static) | Static OpenSSL 3.5 LTS (`musl`) |
+| `nightly` | `nightly` | `*-unknown-linux-gnu` | Debian `libssl-dev` (OpenSSL 3.5) |
 
-## Images
+All images include `rustup`, `rustc`, `cargo`, `rustfmt`, `clippy`, `git`, `pkg-config`, and `build-essential`, with world-writable `RUSTUP_HOME=/usr/local/rustup` and `CARGO_HOME=/usr/local/cargo` so both `root` and non-root (`--user`) containers work cleanly.
 
-#### pull the images:
+## Usage
 
-``` shell
-> docker pull liuchong/rustup
-> docker pull liuchong/rustup:musl
+### Pull images
+
+```sh
+docker pull ghcr.io/liuchong/rustup:latest
+docker pull ghcr.io/liuchong/rustup:stable
+docker pull ghcr.io/liuchong/rustup:stable-musl
 ```
 
-the tags are:
+### Build a static musl binary
 
-- stable/version: [(stable/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/stable/Dockerfile)
-- stable-musl/version-musl: [(stable_musl/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/stable_musl/Dockerfile)
-- beta: [(beta/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/beta/Dockerfile)
-- beta-musl: [(beta_musl/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/beta_musl/Dockerfile)
-- nightly: [(nightly/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/nightly/Dockerfile)
-- nightly-musl: [(nightly_musl/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/nightly_musl/Dockerfile)
-- nightly-onbuild: [(nightly_onbuild/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/nightly_onbuild/Dockerfile)
-- nightly-musl-onbuild: [(nightly_musl_onbuild/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/nightly_musl_onbuild/Dockerfile)
-- all: [(all/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/all/Dockerfile)
-- all-musl, musl, latest: [(all_musl/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/all_musl/Dockerfile)
-- plus: [(plus/Dockerfile)](https://github.com/liuchong/docker-rustup/blob/master/dockerfiles/plus/Dockerfile)
+The `musl` images configure Cargo's default target and `musl-gcc` linker automatically for the container architecture (`x86_64-unknown-linux-musl` on `amd64`, `aarch64-unknown-linux-musl` on `arm64`):
 
-#### use the image
-
-###### just setup the Dockerfile:
-
-``` dockerfile
-FROM liuchong/rustup:stable
-...
+```sh
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+  ghcr.io/liuchong/rustup:musl cargo build --release
 ```
 
-###### or you maybe prefer to make a musl static building:
+To use another installed toolchain (`beta` or `nightly`) in `latest` / `musl` / `all-musl` / `all`:
 
-``` bash
-# you can also use "latest", which is the same as "musl".
-docker run -v $PWD:/build_dir -w /build_dir -t liuchong/rustup:musl cargo build --release
-# or, you may want to use nightly channel and fix the ownership and remove container after run as below:
-docker run --rm -v $PWD:/build_dir -w /build_dir -t liuchong/rustup:musl sh -c "rustup run nightly cargo build --release && chown -R $(id -u):$(id -g) target"
+```sh
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+  ghcr.io/liuchong/rustup:musl rustup run nightly cargo build --release
 ```
 
-then, you can write a dockerfile like this and build you app image(so, the image will be very small):
+### Multi-stage `FROM scratch` example
 
-``` dockerfile
-FROM scratch
-ADD target/x86_64-unknown-linux-musl/release/your-app /
-CMD ["/your-app"]
-# or something like this:
-# CMD ["/your-app", "--production"]
+See [examples/Dockerfile](examples/Dockerfile) for a minimal static runtime container built with `ghcr.io/liuchong/rustup:stable-musl`.
+
+## Building from source
+
+All variants are built from the single multi-stage [Dockerfile](Dockerfile):
+
+```sh
+# Build a musl image with all 3 toolchains
+docker buildx build --target musl \
+  --build-arg DEFAULT_TOOLCHAIN=stable \
+  --build-arg EXTRA_TOOLCHAINS="beta nightly" \
+  -t rustup:all-musl .
+
+# Build a pinned stable glibc image
+docker buildx build --target gnu \
+  --build-arg DEFAULT_TOOLCHAIN=1.100.1 \
+  -t rustup:1.100.1 .
 ```
 
-## Build script
+## Automated publishing
 
-``` bash
-# Use automatical checked version from website for current stable builds:
-./build.sh
-# Use a specified stable version from command line:
-./build.sh 1.21.0
-# Do not build versioning tag, just pass a string which is not fit the version pattern,
-# as the first argument:
-./build.sh no-version
-./build.sh foo
-```
+The [Build workflow](.github/workflows/build.yml) runs weekly, on pushes to `master`, and on manual dispatch. It resolves the latest Rust stable version from `channel-rust-stable.toml`, builds and smoke-tests all variants natively on `ubuntu-24.04` (`amd64`) and `ubuntu-24.04-arm` (`arm64`), and publishes multi-arch manifests to GHCR automatically. If `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` repository secrets are configured, it also publishes the same multi-arch manifests to Docker Hub.
 
 ## License
 
 [MIT](LICENSE)
-
-[![FOSSA Status](https://app.fossa.io/api/projects/git%2Bgithub.com%2Fliuchong%2Fdocker-rustup.svg?type=large)](https://app.fossa.io/projects/git%2Bgithub.com%2Fliuchong%2Fdocker-rustup?ref=badge_large)
