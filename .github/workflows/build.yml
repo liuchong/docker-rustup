@@ -32,8 +32,6 @@ jobs:
     outputs:
       rust_version: ${{ steps.rust.outputs.version }}
       rust_minor: ${{ steps.rust.outputs.minor }}
-      ghcr_image: ${{ steps.registry.outputs.ghcr_image }}
-      dockerhub_image: ${{ steps.registry.outputs.dockerhub_image }}
       dockerhub_enabled: ${{ steps.registry.outputs.dockerhub_enabled }}
       should_push: ${{ steps.registry.outputs.should_push }}
     steps:
@@ -58,23 +56,18 @@ jobs:
       - name: Resolve registry targets
         id: registry
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
-          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          echo "ghcr_image=ghcr.io/${owner}/rustup" >> "$GITHUB_OUTPUT"
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "should_push=true" >> "$GITHUB_OUTPUT"
           else
             echo "should_push=false" >> "$GITHUB_OUTPUT"
           fi
           if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
-            dh_user="$(echo "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
-            echo "dockerhub_image=${dh_user}/rustup" >> "$GITHUB_OUTPUT"
             echo "dockerhub_enabled=true" >> "$GITHUB_OUTPUT"
           else
-            echo "dockerhub_image=" >> "$GITHUB_OUTPUT"
             echo "dockerhub_enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -149,6 +142,19 @@ jobs:
       - name: Smoke test image
         run: ./tests/smoke.sh "local/rustup:${{ matrix.variant.name }}" "${{ matrix.variant.name }}"
 
+      - name: Resolve image names
+        if: needs.meta.outputs.should_push == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "GHCR_IMAGE=ghcr.io/${owner}/rustup" >> "$GITHUB_ENV"
+          if [ -n "${DOCKERHUB_USERNAME}" ]; then
+            dh_user="$(echo "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+            echo "DOCKERHUB_IMAGE=${dh_user}/rustup" >> "$GITHUB_ENV"
+          fi
+
       - name: Log in to GHCR
         if: needs.meta.outputs.should_push == 'true'
         uses: docker/login-action@v4.8.0
@@ -170,13 +176,13 @@ jobs:
             DEFAULT_TOOLCHAIN=${{ matrix.variant.default || needs.meta.outputs.rust_version }}
             EXTRA_TOOLCHAINS=${{ matrix.variant.extra }}
           cache-from: type=gha,scope=${{ matrix.variant.name }}-${{ matrix.arch.name }}
-          outputs: type=image,name=${{ needs.meta.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.GHCR_IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Log in to Docker Hub
         if: needs.meta.outputs.should_push == 'true' && needs.meta.outputs.dockerhub_enabled == 'true'
         uses: docker/login-action@v4.8.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Push image by digest to Docker Hub
@@ -192,7 +198,7 @@ jobs:
             DEFAULT_TOOLCHAIN=${{ matrix.variant.default || needs.meta.outputs.rust_version }}
             EXTRA_TOOLCHAINS=${{ matrix.variant.extra }}
           cache-from: type=gha,scope=${{ matrix.variant.name }}-${{ matrix.arch.name }}
-          outputs: type=image,name=${{ needs.meta.outputs.dockerhub_image }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.DOCKERHUB_IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export image digests
         if: needs.meta.outputs.should_push == 'true'
@@ -240,18 +246,24 @@ jobs:
         if: needs.meta.outputs.dockerhub_enabled == 'true'
         uses: docker/login-action@v4.8.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Create multi-arch manifests
         env:
           RUST_VERSION: ${{ needs.meta.outputs.rust_version }}
           RUST_MINOR: ${{ needs.meta.outputs.rust_minor }}
-          GHCR_IMAGE: ${{ needs.meta.outputs.ghcr_image }}
-          DOCKERHUB_IMAGE: ${{ needs.meta.outputs.dockerhub_image }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_ENABLED: ${{ needs.meta.outputs.dockerhub_enabled }}
         run: |
           set -euo pipefail
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          GHCR_IMAGE="ghcr.io/${owner}/rustup"
+          DOCKERHUB_IMAGE=""
+          if [ -n "${DOCKERHUB_USERNAME}" ]; then
+            dh_user="$(echo "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+            DOCKERHUB_IMAGE="${dh_user}/rustup"
+          fi
 
           publish_variant() {
             local registry_key="$1"
